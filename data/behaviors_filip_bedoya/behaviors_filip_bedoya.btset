@@ -1,0 +1,12 @@
+{
+  "name": "behaviors_filip_bedoya",
+  "trees": [
+    "Theseus\\FindMinotaur.bt"
+  ],
+  "initScripts": [
+    "Theseus\\Theseus.class.lua",
+    "classes.lua"
+  ],
+  "parameters": {},
+  "capabilities": {}
+}

@@ -1,0 +1,439 @@
+{
+  "name": "wait and listen",
+  "id": "afffa5e1-0d0d-4b8a-8f24-bb1c2082daeb",
+  "type": "supervisedParallel",
+  "subtrees": [
+    {
+      "name": "Wait Forever",
+      "id": "73f28f69-c225-4685-8361-1e95ac318ff4",
+      "type": "waitForever"
+    },
+    {
+      "name": "wait for msg and draw",
+      "id": "291d8b0d-10ed-4331-94d6-351b607ac903",
+      "type": "sequence",
+      "subtrees": [
+        {
+          "name": "MinotaurPositionUpdate",
+          "id": "1225e788-f45a-435d-b541-24538d46ad46",
+          "type": "messageHandler",
+          "subject": "MinotaurPositionUpdate",
+          "handler": [
+            "if msg.value.position then",
+            "\tloc.lastKnownMinotaurPosition = msg.value.position",
+            "end"
+          ]
+        },
+        {
+          "name": "Wait to Find Path",
+          "id": "7736f93b-032a-4f88-88fb-8aebcd4e174f",
+          "type": "sequence",
+          "subtrees": [
+            {
+              "name": "positions defined",
+              "id": "5aec46a3-78cb-4214-9311-27c62f6e5e9a",
+              "type": "waitUntil",
+              "condition": [
+                "return loc.lastKnownMinotaurPosition ~= nil"
+              ]
+            },
+            {
+              "name": "find path",
+              "id": "2e474e44-c118-4dcd-af1c-a44ddd92f5c6",
+              "type": "scriptAction",
+              "script": [
+                "loc.pathFuture = FindPath(self:GetPosition(),  loc.lastKnownMinotaurPosition)"
+              ]
+            },
+            {
+              "name": "loc.pathFuture",
+              "id": "a7109037-f531-43ac-91f9-9ad0e9cad33a",
+              "type": "waitUntil",
+              "condition": [
+                "return loc.pathFuture:IsReady()"
+              ]
+            },
+            {
+              "name": "save path",
+              "id": "8c3a7c0c-d7d3-4ccc-85d4-dea345e5a54a",
+              "type": "scriptAction",
+              "script": [
+                "loc.path = loc.pathFuture:Value()",
+                "loc.pathFuture = nil",
+                "loc.pathVersion = (loc.pathVersion or 0) + 1"
+              ]
+            },
+            {
+              "name": "detect corners",
+              "id": "2b76fbf5-2e4e-47ec-addf-c511abbe2b59",
+              "type": "scriptAction",
+              "script": [
+                "-- this is practily all vibecoded",
+                "",
+                "local STEP = 1          -- sample every 1 m along the path",
+                "local W = 2             -- look W metres back and ahead to measure the turn",
+                "local CORNER_ANGLE = 25 -- degrees; 0 = straight, 90 = right angle",
+                "local X = 2             -- metres before / after each corner",
+                "",
+                "loc.corners = {}",
+                "loc.cornerDist = {}",
+                "local cornerBefore = {} -- distance from path start, X m before each corner",
+                "local cornerAfter = {}  -- distance from path start, X m after each corner",
+                "loc.currentCornerIndex = 0",
+                "local len = loc.path:Length()",
+                "local best = nil        -- sharpest point of the current corner",
+                "",
+                "local function saveCorner(b)",
+                "    table.insert(loc.corners, b.pos)",
+                "    table.insert(loc.cornerDist, b.d)",
+                "    table.insert(cornerBefore, math.max(b.d - X, 0))",
+                "    table.insert(cornerAfter,  math.min(b.d + X, len))",
+                "end",
+                "",
+                "for d = W, len - W, STEP do",
+                "    local p0 = loc.path:PositionAlongPath(d - W)",
+                "    local p1 = loc.path:PositionAlongPath(d)",
+                "    local p2 = loc.path:PositionAlongPath(d + W)",
+                "",
+                "    -- 2D directions before and after p1 (ignore height)",
+                "    local ax, ay = p1:X() - p0:X(), p1:Y() - p0:Y()",
+                "    local bx, by = p2:X() - p1:X(), p2:Y() - p1:Y()",
+                "    local la = math.sqrt(ax * ax + ay * ay)",
+                "    local lb = math.sqrt(bx * bx + by * by)",
+                "",
+                "    local angle = 0",
+                "    if la > 0.01 and lb > 0.01 then",
+                "        local c = (ax * bx + ay * by) / (la * lb)",
+                "        c = math.max(-1, math.min(1, c))",
+                "        angle = math.deg(math.acos(c))",
+                "    end",
+                "",
+                "    if angle > CORNER_ANGLE then",
+                "        -- inside a corner: remember the sharpest point",
+                "        if best == nil or angle > best.angle then",
+                "            best = { angle = angle, pos = p1, d = d }",
+                "        end",
+                "    elseif best ~= nil then",
+                "        -- just left the corner: save it",
+                "        saveCorner(best)",
+                "        best = nil",
+                "    end",
+                "end",
+                "if best ~= nil then",
+                "    saveCorner(best)",
+                "end",
+                "",
+                "-- post-process: merge corner zones that overlap or touch",
+                "-- (corners are found in path order, so the zones are already sorted)",
+                "local zones = {}",
+                "for i = 1, #cornerBefore do",
+                "    local b, a = cornerBefore[i], cornerAfter[i]",
+                "    local last = zones[#zones]",
+                "    if last ~= nil and b <= last.after then",
+                "        -- overlaps the previous zone -> extend it instead of adding a new one",
+                "        last.after = math.max(last.after, a)",
+                "    else",
+                "        table.insert(zones, { before = b, after = a })",
+                "    end",
+                "end",
+                "",
+                "-- final list in walking order: before1, after1, before2, after2, ...",
+                "loc.cornerPositions = {}",
+                "for _, z in ipairs(zones) do",
+                "    table.insert(loc.cornerPositions, loc.path:PositionAlongPath(z.before))",
+                "    table.insert(loc.cornerPositions, loc.path:PositionAlongPath(z.after))",
+                "end",
+                "",
+                "-- DebugLog(\"corners found: \" .. #loc.corners .. \", zones after merge: \" .. #zones)"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Theseus Decide",
+      "id": "8891289e-1bfc-4b2d-8058-0a7ff177397b",
+      "type": "selector",
+      "subtrees": [
+        {
+          "name": "FireAtEnemy",
+          "id": "39fcb215-2b7f-4de6-bae7-3e63141ddf95",
+          "type": "fire",
+          "decorators": [
+            {
+              "id": "ce3645b9-7068-4eba-a283-45d46f82c1c6",
+              "type": "scriptCondition",
+              "name": "I see enemy",
+              "script": [
+                "local enemies = self:GetVisibleEnemies(300)",
+                "--DebugLog(\"visible enemies: \" .. tostring(enemies and #enemies))",
+                "",
+                "loc.enemy = enemies and enemies[1] or nil",
+                "if loc.enemy == nil then",
+                "    return false",
+                "end",
+                "--DebugLog(\"Ja t\u011b vid\u00edm\")",
+                "return true"
+              ]
+            }
+          ],
+          "rounds": [
+            "self:ReqHeadingAimAtEntity(loc.enemy)",
+            "return 3"
+          ],
+          "forced": true
+        },
+        {
+          "name": "Walk",
+          "id": "d3db84fe-8e1f-41f0-b77a-2265c77c5bb1",
+          "type": "sequence",
+          "subtrees": [
+            {
+              "name": "update path index",
+              "id": "43b0a35f-ae05-4825-ae2d-416a09ce7a66",
+              "type": "scriptAction",
+              "script": [
+                "loc.currentCornerIndex = loc.currentCornerIndex+1"
+              ]
+            },
+            {
+              "name": "Set speed",
+              "id": "ff967fd5-f9f5-4ce4-b25f-a64f30182438",
+              "type": "setEntitySpeedLimits",
+              "movementSpeed": [
+                "if loc.currentCornerIndex % 2 == 0 then return 1.5 else return 10000 end"
+              ]
+            },
+            {
+              "name": "Move to",
+              "id": "46e4bffb-21f5-4257-81f8-9366c91aecf4",
+              "type": "move",
+              "position": [
+                "--DebugLog(tostring(loc.currentCornerIndex))",
+                "return loc.cornerPositions[loc.currentCornerIndex] or loc.path:EndPoint()",
+                "--return loc.path:PositionAlongPath(distance)"
+              ]
+            }
+          ],
+          "decorators": [
+            {
+              "id": "dfcfc844-b833-41a6-8ffb-704833de9370",
+              "type": "scriptCondition",
+              "name": "if path exists",
+              "script": [
+                "if loc.path == nil then",
+                "    return false",
+                "end",
+                "if loc.moveVersion ~= loc.pathVersion then",
+                "    loc.moveVersion = loc.pathVersion",
+                "    return false",
+                "end",
+                "-- all corner points + the end point done -> stop (falls through to Wait Forever)",
+                "if loc.currentCornerIndex > #loc.cornerPositions + 1 then",
+                "    return false",
+                "end",
+                "return true"
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Wait Forever",
+          "id": "17e164d5-a992-4b55-9c5b-768561d3aefa",
+          "type": "waitForever"
+        }
+      ],
+      "active": true
+    },
+    {
+      "name": "Debug",
+      "id": "382c0e67-35ed-4a72-a83f-fc391fcc9c91",
+      "type": "supervisedParallel",
+      "subtrees": [
+        {
+          "name": "Debug Phaedra => lastKnownMinotaurPosition",
+          "id": "d205121e-59fc-419c-85a4-2d0d6da4f553",
+          "type": "scriptAction",
+          "decorators": [
+            {
+              "id": "c0b8e3d4-daf8-4199-9f9b-3376902bdc26",
+              "type": "loopForever",
+              "name": "Draw line"
+            }
+          ],
+          "script": [
+            "if",
+            "    loc.lastKnownMinotaurPosition ~= nil",
+            "then",
+            "    local OFFSET = Vec3(0,0,2)",
+            "    ai_core_public.draw.Line(",
+            "        self:GetPosition() + OFFSET,",
+            "        loc.lastKnownMinotaurPosition + OFFSET,",
+            "        0, 0, 1, 1",
+            "    )",
+            "  --  DebugLog(\"Minotaur at: \" .. tostring(loc.lastKnownMinotaurPosition))",
+            "end"
+          ]
+        },
+        {
+          "name": "draw path",
+          "id": "beeafa42-be5f-4de5-9842-bdd627f6d48c",
+          "type": "scriptAction",
+          "script": [
+            "if",
+            "     loc.path ~= nil",
+            "then",
+            "    local OFFSET = Vec3(0,0,2) -- draw up",
+            "    ai_core_public.draw.Path( -- a package we packed, supplied by PepeAmpere",
+            "        loc.path,",
+            "        1, 0, 1, 1,",
+            "        OFFSET",
+            "    )",
+            "end"
+          ]
+        },
+        {
+          "name": "draw walk points",
+          "id": "f9d49ca3-f528-467d-bdfc-10fd42dfd472",
+          "type": "scriptAction",
+          "script": [
+            "local R = 0.5                -- small circle radius (m)",
+            "local STEP = math.pi / 8     -- 16 segments",
+            "for _, c in ipairs(loc.cornerPositions or {}) do",
+            "    for a = 0, math.pi * 2 - STEP, STEP do",
+            "        local p  = Vec3(c:X() + R * math.sin(a),        c:Y() + R * math.cos(a),        c:Z() + 1)",
+            "        local np = Vec3(c:X() + R * math.sin(a + STEP), c:Y() + R * math.cos(a + STEP), c:Z() + 1)",
+            "        DebugLine(p, np, 1, 0, 0, 1)   -- red",
+            "    end",
+            "end"
+          ]
+        },
+        {
+          "name": "draw corners",
+          "id": "3e1b5840-3f3e-41c8-9142-c60146202132",
+          "type": "scriptAction",
+          "script": [
+            "local R = 2",
+            "local STEP = math.pi / 12",
+            "for _, c in ipairs(loc.corners or {}) do",
+            "    for a = 0, math.pi * 2 - STEP, STEP do",
+            "        local p  = Vec3(c:X() + R * math.sin(a),        c:Y() + R * math.cos(a),        c:Z() + 1)",
+            "        local np = Vec3(c:X() + R * math.sin(a + STEP), c:Y() + R * math.cos(a + STEP), c:Z() + 1)",
+            "        DebugLine(p, np, 1, 1, 0, 1)",
+            "    end",
+            "end"
+          ]
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "nodesInfo": [
+      {
+        "id": "afffa5e1-0d0d-4b8a-8f24-bb1c2082daeb",
+        "position": "1887.5,445.032"
+      },
+      {
+        "id": "73f28f69-c225-4685-8361-1e95ac318ff4",
+        "position": "1450,607.532"
+      },
+      {
+        "id": "291d8b0d-10ed-4331-94d6-351b607ac903",
+        "position": "1700,595.032"
+      },
+      {
+        "id": "1225e788-f45a-435d-b541-24538d46ad46",
+        "position": "1425,757.532"
+      },
+      {
+        "id": "7736f93b-032a-4f88-88fb-8aebcd4e174f",
+        "position": "1637.5,757.532"
+      },
+      {
+        "id": "5aec46a3-78cb-4214-9311-27c62f6e5e9a",
+        "position": "1225,1007.532"
+      },
+      {
+        "id": "2e474e44-c118-4dcd-af1c-a44ddd92f5c6",
+        "position": "1387.5,1007.532"
+      },
+      {
+        "id": "a7109037-f531-43ac-91f9-9ad0e9cad33a",
+        "position": "1550,1007.532"
+      },
+      {
+        "id": "8c3a7c0c-d7d3-4ccc-85d4-dea345e5a54a",
+        "position": "1700,1007.532"
+      },
+      {
+        "id": "2b76fbf5-2e4e-47ec-addf-c511abbe2b59",
+        "position": "1862.5,1007.532"
+      },
+      {
+        "id": "8891289e-1bfc-4b2d-8058-0a7ff177397b",
+        "position": "2125,645.032"
+      },
+      {
+        "id": "39fcb215-2b7f-4de6-bae7-3e63141ddf95",
+        "position": "1987.5,770.032"
+      },
+      {
+        "id": "d3db84fe-8e1f-41f0-b77a-2265c77c5bb1",
+        "position": "2375,870.032"
+      },
+      {
+        "id": "43b0a35f-ae05-4825-ae2d-416a09ce7a66",
+        "position": "2150,1045.032"
+      },
+      {
+        "id": "ff967fd5-f9f5-4ce4-b25f-a64f30182438",
+        "position": "2362.5,1057.532"
+      },
+      {
+        "id": "46e4bffb-21f5-4257-81f8-9366c91aecf4",
+        "position": "2550,1032.532"
+      },
+      {
+        "id": "17e164d5-a992-4b55-9c5b-768561d3aefa",
+        "position": "2550,807.532"
+      },
+      {
+        "id": "382c0e67-35ed-4a72-a83f-fc391fcc9c91",
+        "position": "3100,720.032"
+      },
+      {
+        "id": "d205121e-59fc-419c-85a4-2d0d6da4f553",
+        "position": "2800,882.532"
+      },
+      {
+        "id": "beeafa42-be5f-4de5-9842-bdd627f6d48c",
+        "position": "3262.5,895.032"
+      },
+      {
+        "id": "f9d49ca3-f528-467d-bdfc-10fd42dfd472",
+        "position": "3450,845.032"
+      },
+      {
+        "id": "3e1b5840-3f3e-41c8-9142-c60146202132",
+        "position": "3687.5,870.032"
+      }
+    ],
+    "editorObjects": [],
+    "canvasSize": "4284.14573333333,2791.332",
+    "gridPadding": "0,7.53200000000044"
+  },
+  "parameters": [],
+  "locals": {
+    "lastKnownMinotaurPosition": "return nil",
+    "pathFuture": "return nil",
+    "path": "return nil",
+    "enemy": "return nil",
+    "pathVersion": "return nil",
+    "moveVersion": "return nil",
+    "corners": "return nil",
+    "cornerPositions": "return nil",
+    "cornerDist": "return nil",
+    "currentCornerIndex": "return 0"
+  }
+}
